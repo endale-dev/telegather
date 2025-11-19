@@ -82,7 +82,7 @@ id,date,text
 
 1. Clone the repo:
    ```bash
-   git clone https://github.com/Endale2/telegather.git
+   git clone https://github.com/eendale/telegather.git
    cd telegather
    ```
 
