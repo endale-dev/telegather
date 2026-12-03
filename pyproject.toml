@@ -9,7 +9,7 @@ description = "Export text messages from Telegram channels to CSV."
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-authors = [{name = "Endale Shimelis", email = "endale406@gmail.com"}]
+authors = [{name = "Endale Shimelis"}]
 requires-python = ">=3.7"
 dependencies = ["Telethon>=1.28,<2"]
 classifiers = [
