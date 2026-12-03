@@ -14,6 +14,7 @@ class FakeClient:
     messages = []
     failure = None
     disconnected = False
+    bot = False
     last_instance = None
 
     def __init__(self, session, api_id, api_hash):
@@ -25,6 +26,9 @@ class FakeClient:
 
     async def disconnect(self):
         self.disconnected = True
+
+    async def is_bot(self):
+        return self.bot
 
     async def iter_messages(self, channel, limit):
         for message in self.messages[:limit]:
@@ -42,6 +46,7 @@ class ScraperTests(unittest.TestCase):
         ]
         FakeClient.failure = None
         FakeClient.disconnected = False
+        FakeClient.bot = False
         self.directory = tempfile.TemporaryDirectory()
         self.addCleanup(self.directory.cleanup)
         self.output = Path(self.directory.name) / "messages.csv"
@@ -71,6 +76,13 @@ class ScraperTests(unittest.TestCase):
     def test_async_entry_point(self):
         count = asyncio.run(scrape_channel_async(123, "hash", "channel", None, self.output))
         self.assertEqual(count, 2)
+
+    def test_bot_session_reports_how_to_sign_in_as_user(self):
+        FakeClient.bot = True
+        with self.assertRaisesRegex(TelegramScraperError, "signed in as a bot"):
+            scrape_channel(123, "hash", "channel", 10, self.output)
+        self.assertFalse(self.output.exists())
+        self.assertTrue(FakeClient.last_instance.disconnected)
 
     def test_running_loop_guides_to_async_entry_point(self):
         async def call_sync():

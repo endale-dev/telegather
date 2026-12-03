@@ -58,6 +58,11 @@ async def scrape_channel_async(
             client = TelegramClient(str(session), api_id, api_hash.strip())
             try:
                 await client.start()
+                if await client.is_bot():
+                    raise TelegramScraperError(
+                        "This session is signed in as a bot. Use --session with a new name "
+                        "and sign in with your personal Telegram account."
+                    )
                 async for message in client.iter_messages(channel.strip(), limit=limit):
                     if message.message:
                         text = message.message.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
