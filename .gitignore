@@ -1,2 +1,9 @@
 fix_wheel.py
 /telegather.egg-info
+.venv/
+__pycache__/
+*.py[cod]
+build/
+dist/
+*.session
+*.session-*

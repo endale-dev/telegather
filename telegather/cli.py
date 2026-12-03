@@ -1,156 +1,78 @@
-# cli.py
+"""Command-line interface for Telegather."""
 
-import sys
-import os
 import argparse
-from colorama import Fore, Back, Style, init as colorama_init
-from telegather.scraper import scrape_channel, TelegramScraperError
+import os
+import sys
+from getpass import getpass
+
+from . import __version__
+from .scraper import TelegramScraperError, scrape_channel
 
 
-def clear_screen():
-    """Clears the terminal screen (works on Windows/Linux/macOS)."""
-    os.system("cls" if os.name == "nt" else "clear")
+def _number(raw, minimum):
+    value = int(raw)
+    if value < minimum:
+        raise ValueError(f"Enter an integer of at least {minimum}.")
+    return value
 
 
-def print_banner():
-    """Print a big, colored banner at the top of the screen."""
-    width = 42
-    top_bot = "═" * width
-    empty_line = " " * width
-
-    print(Fore.MAGENTA + Style.BRIGHT + f"╔{top_bot}╗")
-    print(f"║{empty_line}║")
-    title = "   T E L E G A T H E R   v0.1.4   "
-    title = title.center(width)
-    print(f"║{title}║")
-    subtitle = " A Telegram → CSV Scraper Tool "
-    subtitle = subtitle.center(width)
-    print(f"║{subtitle}║")
-    print(f"║{empty_line}║")
-    print(f"╚{top_bot}╝" + Style.RESET_ALL)
-    print()  # blank line underneath
-
-
-def prompt_int(prompt_text: str) -> int:
-    """Prompt the user repeatedly until they enter a valid integer."""
+def _prompt_number(label, minimum, default=None):
     while True:
-        raw = input(Fore.YELLOW + prompt_text + Style.RESET_ALL + " ").strip()
+        raw = input(label).strip()
+        if not raw and default is not None:
+            return default
         try:
-            return int(raw)
+            return _number(raw, minimum)
         except ValueError:
-            print(Fore.RED + "✗ Invalid integer. Please try again." + Style.RESET_ALL)
+            print(f"Enter a whole number of at least {minimum}.", file=sys.stderr)
 
 
-def prompt_str(prompt_text: str) -> str:
-    """Prompt the user repeatedly until they enter a non-empty string."""
-    while True:
-        raw = input(Fore.YELLOW + prompt_text + Style.RESET_ALL + " ").strip()
-        if raw:
-            return raw
-        print(Fore.RED + "✗ This field cannot be empty. Please try again." + Style.RESET_ALL)
-
-
-def main():
-    # Initialize colorama so colors work on Windows too
-    colorama_init(autoreset=True)
-
-    # Clear screen and print banner
-    clear_screen()
-    print_banner()
-
-    # Set up argparse (no required=True so we can prompt interactively)
+def main(argv=None):
     parser = argparse.ArgumentParser(
-        prog="telegather",
-        description="Scrape messages from a public Telegram channel and save to CSV.",
-        add_help=False  # we’ll handle -h/--help ourselves
+        prog="telegather", description="Export text messages from a Telegram channel to CSV."
     )
-    parser.add_argument("--api-id", type=int, help="Your Telegram API_ID (integer).")
-    parser.add_argument("--api-hash", dest="api_hash", type=str, help="Your Telegram API_HASH (string).")
-    parser.add_argument("--channel", type=str, help="Target channel username (without t.me/).")
-    parser.add_argument("--limit", type=int, default=None, help="Number of messages to scrape (0 or blank = ALL).")
-    parser.add_argument("--output", type=str, default="msgs.csv", help="Output CSV file path (default: msgs.csv).")
-    parser.add_argument("-h", "--help", action="store_true", help="Show this help message and exit.")
+    parser.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
+    parser.add_argument("--api-id", type=int, default=os.getenv("TELEGRAM_API_ID"),
+                        help="Telegram API ID (or set TELEGRAM_API_ID).")
+    parser.add_argument("--api-hash", default=os.getenv("TELEGRAM_API_HASH"),
+                        help="Telegram API hash (or set TELEGRAM_API_HASH).")
+    parser.add_argument("--channel", help="Telegram channel username.")
+    parser.add_argument("--limit", type=int, help="Messages to inspect (0 or omitted for all).")
+    parser.add_argument("--output", help="Destination CSV file (default: msgs.csv).")
+    parser.add_argument("--session", default="telegram_scraper_session",
+                        help="Telethon session name or path (default: telegram_scraper_session).")
+    argv = sys.argv[1:] if argv is None else argv
+    args = parser.parse_args(argv)
+    interactive = sys.stdin.isatty()
 
-    args = parser.parse_args()
-
-    # If user asked for help, show standard help and exit
-    if args.help:
-        parser.print_help()
-        sys.exit(0)
-
-    # 1) Prompt for API_ID if not provided
-    if args.api_id is None:
-        print(Fore.CYAN + "→ [Step 1/4] Enter your Telegram API_ID" + Style.RESET_ALL)
-        args.api_id = prompt_int("   API_ID (integer):")
-
-    # 2) Prompt for API_HASH if not provided
-    if args.api_hash is None:
-        print(Fore.CYAN + "\n→ [Step 2/4] Enter your Telegram API_HASH" + Style.RESET_ALL)
-        args.api_hash = prompt_str("   API_HASH (string):")
-
-    # 3) Prompt for CHANNEL if not provided
-    if args.channel is None:
-        print(Fore.CYAN + "\n→ [Step 3/4] Enter the target channel username" + Style.RESET_ALL)
-        args.channel = prompt_str("   Channel username (without t.me/):")
-
-    # 4) Prompt for LIMIT (allow blank or 0 → ALL)
-    if args.limit is None:
-        print(Fore.CYAN + "\n→ [Step 4/4] How many messages to scrape?" + Style.RESET_ALL)
-        raw = input(Fore.YELLOW + "   Enter a number (blank or 0 = ALL):" + Style.RESET_ALL + " ").strip()
-        if raw == "" or raw == "0":
-            args.limit = None
-        else:
-            try:
-                val = int(raw)
-                args.limit = val if val > 0 else None
-            except ValueError:
-                print(Fore.RED + "✗ Invalid integer. Defaulting to ALL." + Style.RESET_ALL)
-                args.limit = None
-
-    # Confirm/edit output filename
-    print()
-    raw_out = input(
-        Fore.YELLOW
-        + f"Output CSV file path [{args.output}]:"
-        + Style.RESET_ALL
-        + " "
-    ).strip()
-    if raw_out:
-        args.output = raw_out
-
-    # Summary before fetching
-    print()
-    print(Fore.MAGENTA + Style.BRIGHT + "───────────────────────────────────────────────" + Style.RESET_ALL)
-    print(
-        f"{Fore.CYAN}→ About to scrape from channel: {Fore.YELLOW}{args.channel}\n"
-        f"{Fore.CYAN}   API_ID:        {Fore.YELLOW}{args.api_id}\n"
-        f"{Fore.CYAN}   API_HASH:      {Fore.YELLOW}{args.api_hash}\n"
-        f"{Fore.CYAN}   Limit:         {Fore.YELLOW}{(args.limit or 'ALL')}\n"
-        f"{Fore.CYAN}   Output CSV:    {Fore.YELLOW}{args.output}{Style.RESET_ALL}"
-    )
-    print(Fore.MAGENTA + Style.BRIGHT + "───────────────────────────────────────────────" + Style.RESET_ALL)
-    print()
-
-    # Run the scraper
     try:
-        count = scrape_channel(
-            api_id=args.api_id,
-            api_hash=args.api_hash,
-            channel=args.channel,
-            limit=args.limit,
-            output_csv=args.output,
-        )
-        print(Fore.GREEN + f"✅ Successfully saved {count} messages to '{args.output}'.")
-        sys.exit(0)
+        if interactive:
+            if args.api_id is None:
+                args.api_id = _prompt_number("Telegram API ID: ", 1)
+            if not args.api_hash:
+                args.api_hash = getpass("Telegram API hash: ").strip()
+            if not args.channel:
+                args.channel = input("Channel username: ").strip()
+            if not argv:
+                args.limit = _prompt_number("Messages to inspect [all]: ", 0, default=0)
+                args.output = input("Output CSV [msgs.csv]: ").strip()
 
-    except TelegramScraperError as e:
-        print(Fore.RED + f"❌ Error: {e}", file=sys.stderr)
-        sys.exit(1)
-
-    except Exception as e:
-        print(Fore.RED + f"❌ Unexpected error: {e}", file=sys.stderr)
-        sys.exit(1)
+        if args.api_id is None or not args.api_hash or not args.channel:
+            parser.error("supply --api-id, --api-hash and --channel, or run in a terminal for prompts")
+        if args.limit is not None and args.limit < 0:
+            parser.error("--limit must be zero or a positive integer")
+        output = args.output or "msgs.csv"
+        count = scrape_channel(args.api_id, args.api_hash, args.channel, args.limit or None,
+                               output, session=args.session)
+    except KeyboardInterrupt:
+        print("Export interrupted.", file=sys.stderr)
+        return 130
+    except (EOFError, TelegramScraperError) as exc:
+        print(f"Export failed: {exc}", file=sys.stderr)
+        return 1
+    print(f"Saved {count} messages to {output}.")
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

@@ -1,103 +1,110 @@
-import csv
+"""Stream Telegram messages to an Excel-compatible CSV file."""
+
 import asyncio
+import csv
+import os
+from pathlib import Path
+from tempfile import NamedTemporaryFile
+from typing import Optional, Union
+
 from telethon import TelegramClient
 from telethon.errors import (
-    SessionPasswordNeededError,
     ChannelInvalidError,
     ChannelPrivateError,
-    RPCError,
     FloodWaitError,
+    RPCError,
+    SessionPasswordNeededError,
 )
-from datetime import datetime
-from typing import Optional
 
 
 class TelegramScraperError(Exception):
-    """Base exception for scraper errors."""
+    """A channel export could not be completed."""
 
 
-async def _collect_messages(
+async def scrape_channel_async(
     api_id: int,
     api_hash: str,
     channel: str,
-    limit: Optional[int],
-) -> list[dict]:
-    """
-    Connects to Telegram, iterates through messages in `channel`,
-    and returns a list of dicts: [{'id': ..., 'date': ..., 'text': ...}, ...].
-    """
-    client = TelegramClient("telegram_scraper_session", api_id, api_hash)
-    try:
-        await client.start()
-    except SessionPasswordNeededError:
-        raise TelegramScraperError("Two‐factor authentication is enabled. Please disable or handle separately.")
-    except RPCError as e:
-        raise TelegramScraperError(f"Failed to start Telegram client: {e}")
+    limit: Optional[int] = None,
+    output_csv: Union[str, Path] = "msgs.csv",
+    *,
+    session: Union[str, Path] = "telegram_scraper_session",
+) -> int:
+    """Export newest messages first and return the number of rows written.
 
-    msgs: list[dict] = []
+    The limit counts Telegram messages inspected, including those without text.
+    An empty export or a failed request leaves the destination intact.
+    """
+    if type(api_id) is not int or api_id <= 0:
+        raise TelegramScraperError("API ID must be a positive integer.")
+    if not isinstance(api_hash, str) or not api_hash.strip():
+        raise TelegramScraperError("API hash is required.")
+    if not isinstance(channel, str) or not channel.strip():
+        raise TelegramScraperError("Channel is required.")
+    if limit is not None and (type(limit) is not int or limit <= 0):
+        raise TelegramScraperError("Limit must be a positive integer or None.")
+
+    temporary = None
+    count = 0
     try:
-        # Telethon uses `limit=None` to fetch all messages
-        async for msg in client.iter_messages(channel, limit=limit):
-            if msg.message:
-                msgs.append({
-                    "id": msg.id,
-                    "date": msg.date.isoformat(),
-                    "text": msg.message.replace("\n", " "),
-                })
-    except ChannelInvalidError:
-        raise TelegramScraperError(f"Channel '{channel}' does not exist.")
-    except ChannelPrivateError:
-        raise TelegramScraperError(f"Channel '{channel}' is private or you have no access.")
-    except FloodWaitError as e:
-        raise TelegramScraperError(f"Too many requests: must wait {e.seconds} seconds.")
-    except RPCError as e:
-        raise TelegramScraperError(f"Error while fetching messages: {e}")
+        destination = Path(output_csv)
+        with NamedTemporaryFile(
+            mode="w", encoding="utf-8-sig", newline="", dir=destination.parent,
+            prefix=".telegather-", suffix=".tmp", delete=False,
+        ) as stream:
+            temporary = stream.name
+            writer = csv.writer(stream)
+            writer.writerow(("id", "date", "text"))
+            client = TelegramClient(str(session), api_id, api_hash.strip())
+            try:
+                await client.start()
+                async for message in client.iter_messages(channel.strip(), limit=limit):
+                    if message.message:
+                        text = message.message.replace("\r\n", " ").replace("\r", " ").replace("\n", " ")
+                        writer.writerow((message.id, message.date.isoformat(), text))
+                        count += 1
+            finally:
+                await client.disconnect()
+
+        if not count:
+            raise TelegramScraperError(f"No text messages found in '{channel}' within the requested limit.")
+        os.replace(temporary, destination)
+        temporary = None
+        return count
+    except TelegramScraperError:
+        raise
+    except SessionPasswordNeededError as exc:
+        raise TelegramScraperError("Sign in interactively with your two-step verification password.") from exc
+    except ChannelPrivateError as exc:
+        raise TelegramScraperError(f"Your account cannot access '{channel}'.") from exc
+    except ChannelInvalidError as exc:
+        raise TelegramScraperError(f"Invalid channel '{channel}'.") from exc
+    except FloodWaitError as exc:
+        raise TelegramScraperError(f"Telegram rate limit reached. Try again in {exc.seconds} seconds.") from exc
+    except RPCError as exc:
+        raise TelegramScraperError(f"Telegram request failed: {exc}") from exc
+    except Exception as exc:
+        raise TelegramScraperError(f"Could not export '{channel}' to '{output_csv}': {exc}") from exc
     finally:
-        await client.disconnect()
-
-    return msgs
+        if temporary is not None and os.path.exists(temporary):
+            os.unlink(temporary)
 
 
 def scrape_channel(
     api_id: int,
     api_hash: str,
     channel: str,
-    limit: Optional[int],
-    output_csv: str,
+    limit: Optional[int] = None,
+    output_csv: Union[str, Path] = "msgs.csv",
+    *,
+    session: Union[str, Path] = "telegram_scraper_session",
 ) -> int:
-    """
-    High‐level function to fetch messages and write them to CSV.
-    Returns the number of messages saved.
-    Raises TelegramScraperError on any failure.
-    """
-    if limit is not None and limit <= 0:
-        raise TelegramScraperError("`limit` must be a positive integer or omitted for all messages.")
-
-    # Validate that api_id is an integer
-    if not isinstance(api_id, int):
-        raise TelegramScraperError("`api_id` must be an integer.")
-
-    # Kick off the asyncio loop and collect messages
+    """Run an export synchronously. In an event loop, await scrape_channel_async."""
     try:
-        msgs = asyncio.get_event_loop().run_until_complete(
-            _collect_messages(api_id, api_hash, channel, limit)
-        )
-    except TelegramScraperError:
-        raise
-    except Exception as e:
-        raise TelegramScraperError(f"Unexpected error: {e}")
+        asyncio.get_running_loop()
+    except RuntimeError:
+        pass
+    else:
+        raise TelegramScraperError("An event loop is running. Use await scrape_channel_async(...).")
 
-    if not msgs:
-        # Could be empty if channel has no messages or we had an access issue
-        raise TelegramScraperError(f"No messages found in channel '{channel}' or access denied.")
-
-    # Write to CSV (with BOM for Excel compatibility)
-    try:
-        with open(output_csv, "w", newline="", encoding="utf-8-sig") as f:
-            writer = csv.DictWriter(f, fieldnames=["id", "date", "text"])
-            writer.writeheader()
-            writer.writerows(msgs)
-    except Exception as e:
-        raise TelegramScraperError(f"Failed to write CSV '{output_csv}': {e}")
-
-    return len(msgs)
+    return asyncio.run(scrape_channel_async(api_id, api_hash, channel, limit, output_csv, session=session))
